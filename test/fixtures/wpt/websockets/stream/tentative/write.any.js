@@ -5,6 +5,7 @@
 // META: variant=?default
 // META: variant=?wss
 // META: variant=?wpt_flags=h2
+// META: variant=?wpt_flags=websocket-h3
 
 'use strict';
 
@@ -22,10 +23,16 @@ const BIG_MESSAGE_SIZE = 8 * 1024 * 1024;
 // message to be sent and the connection to be closed before returning. `t` is
 // the test object provided by promse_test.
 async function sendGoodbyeThenBigMessage(t) {
+  // Fill with incompressible random bytes so permessage-deflate cannot shrink
+  // the payload into the socket send buffer before the server's Close frame
+  // arrives.
+  const bigMessage = new Uint8Array(BIG_MESSAGE_SIZE);
+  for (let offset = 0; offset < bigMessage.length; offset += 65536) {
+    crypto.getRandomValues(bigMessage.subarray(offset, offset + 65536));
+  }
   const wss = new WebSocketStream(BASEURL + '/echo_exit');
   const { writable } = await wss.opened;
   const writer = writable.getWriter();
-  const bigMessage = new Uint8Array(BIG_MESSAGE_SIZE);
   const goodbyePromise = writer.write(GOODBYE_MESSAGE);
   const bigMessagePromise = writer.write(bigMessage);
   await goodbyePromise;
@@ -94,3 +101,18 @@ promise_test(async t => {
   await promise_rejects_js(
       t, TypeError, writer.write(view), 'write() should reject');
 }, 'writing a view on a shared buffer should be rejected');
+
+promise_test(async () => {
+  let wss = new WebSocketStream(ECHOURL);
+  let { writable } = await wss.opened;
+  let writer = writable.getWriter();
+  wss = writable = null;
+  const promises = [];
+  for (let i = 0; i < 20; ++i) {
+    promises.push(writer.write(new Uint8Array(100000)));
+  }
+  writer = null;
+  for (let i = 0; i < 5; ++i) {
+    await garbageCollect();
+  }
+}, 'Garbage collecting a WebSocket stream doesn\'t crash while write promise is pending');
